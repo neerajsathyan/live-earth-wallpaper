@@ -1,0 +1,15 @@
+data/textures/
+data/cache/
+data/output/
+__pycache__/
+*.pyc
+*.egg-info/
+dist/
+build/
+.venv/
+
+# Agentic md
+CLAUDE.md
+
+#config
+config.toml

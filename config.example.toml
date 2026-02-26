@@ -1,0 +1,21 @@
+[general]
+view_mode = "flat"              # "globe" or "flat"
+update_interval_minutes = 30
+set_lockscreen = true
+
+[location]
+mode = "auto"                    # "auto" or "manual"
+latitude = 0.0
+longitude = 0.0
+
+[display]
+resolution = "auto"
+background_color = "#000011"
+
+[imagery]
+cloud_overlay = true
+cloud_update_interval_hours = 3
+texture_resolution = "medium"    # low/medium/high
+
+[terminator]
+twilight_degrees = 6.0
