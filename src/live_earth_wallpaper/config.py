@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import sys
-from dataclasses import dataclass, field, fields
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Optional
 
@@ -12,13 +13,56 @@ if sys.version_info >= (3, 11):
 else:
     import tomli as tomllib
 
-PROJECT_DIR = Path(__file__).resolve().parent.parent.parent
-DATA_DIR = PROJECT_DIR / "data"
-TEXTURES_DIR = DATA_DIR / "textures"
-CACHE_DIR = DATA_DIR / "cache"
-OUTPUT_DIR = DATA_DIR / "output"
+APP_NAME = "LiveEarthWallpaper"
 
-DEFAULT_CONFIG_PATH = PROJECT_DIR / "config.toml"
+
+def _is_bundled() -> bool:
+    """Return True if running inside a macOS .app bundle."""
+    return "Contents/Resources" in str(Path(__file__).resolve())
+
+
+def _is_dev() -> bool:
+    """Return True if running from a development repo (editable install)."""
+    # In dev, __file__ is inside src/live_earth_wallpaper/ under the repo root.
+    # Check for pyproject.toml next to the repo root.
+    repo_root = Path(__file__).resolve().parent.parent.parent
+    return (repo_root / "pyproject.toml").exists() and not _is_bundled()
+
+
+def _get_data_dir() -> Path:
+    if _is_dev():
+        return Path(__file__).resolve().parent.parent.parent / "data"
+    return Path.home() / "Library" / "Application Support" / APP_NAME
+
+
+def _get_cache_dir() -> Path:
+    if _is_dev():
+        return Path(__file__).resolve().parent.parent.parent / "data" / "cache"
+    return Path.home() / "Library" / "Caches" / APP_NAME
+
+
+def _get_config_dir() -> Path:
+    return Path.home() / ".config" / "live-earth-wallpaper"
+
+
+def _get_log_dir() -> Path:
+    if _is_dev():
+        return Path(__file__).resolve().parent.parent.parent / "data" / "logs"
+    return Path.home() / "Library" / "Logs" / APP_NAME
+
+
+DATA_DIR = _get_data_dir()
+TEXTURES_DIR = DATA_DIR / "textures"
+CACHE_DIR = _get_cache_dir()
+OUTPUT_DIR = DATA_DIR / "output"
+CONFIG_DIR = _get_config_dir()
+LOG_DIR = _get_log_dir()
+
+# Config search order: CLI arg > ~/.config/live-earth-wallpaper/config.toml > defaults
+DEFAULT_CONFIG_PATH = CONFIG_DIR / "config.toml"
+
+# Keep a reference to repo root for dev convenience (tests, etc.)
+_REPO_ROOT = Path(__file__).resolve().parent.parent.parent if _is_dev() else None
 
 
 @dataclass
@@ -79,13 +123,27 @@ def _merge_section(cls, data: dict):
 
 
 def load_config(path: Optional[Path] = None) -> AppConfig:
-    """Load configuration from TOML file, falling back to defaults."""
-    if path is None:
-        path = DEFAULT_CONFIG_PATH
+    """Load configuration from TOML file, falling back to defaults.
+
+    Search order:
+      1. Explicit path (--config CLI arg)
+      2. ~/.config/live-earth-wallpaper/config.toml
+      3. <repo>/config.toml (dev mode only)
+      4. Built-in dataclass defaults (no file needed)
+    """
+    candidates = []
+    if path is not None:
+        candidates.append(path)
+    else:
+        candidates.append(DEFAULT_CONFIG_PATH)
+        if _REPO_ROOT is not None:
+            candidates.append(_REPO_ROOT / "config.toml")
 
     raw: dict = {}
-    if path.exists():
-        raw = tomllib.loads(path.read_text())
+    for candidate in candidates:
+        if candidate.exists():
+            raw = tomllib.loads(candidate.read_text())
+            break
 
     kwargs = {}
     for section_name, cls in _SECTION_MAP.items():
@@ -95,7 +153,41 @@ def load_config(path: Optional[Path] = None) -> AppConfig:
     return AppConfig(**kwargs)
 
 
+def save_config(config: AppConfig, path: Optional[Path] = None) -> Path:
+    """Serialize an AppConfig to TOML and write it to disk.
+
+    Args:
+        config: The configuration to save
+        path: Destination path (default: DEFAULT_CONFIG_PATH)
+
+    Returns:
+        The path the config was written to
+    """
+    if path is None:
+        path = DEFAULT_CONFIG_PATH
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+
+    data = asdict(config)
+    lines = []
+    for section, values in data.items():
+        lines.append(f"[{section}]")
+        for key, value in values.items():
+            if isinstance(value, bool):
+                lines.append(f"{key} = {'true' if value else 'false'}")
+            elif isinstance(value, str):
+                lines.append(f'{key} = "{value}"')
+            elif isinstance(value, float):
+                lines.append(f"{key} = {value}")
+            elif isinstance(value, int):
+                lines.append(f"{key} = {value}")
+        lines.append("")
+
+    path.write_text("\n".join(lines))
+    return path
+
+
 def ensure_dirs():
     """Create data directories if they don't exist."""
-    for d in (TEXTURES_DIR, CACHE_DIR, OUTPUT_DIR):
+    for d in (TEXTURES_DIR, CACHE_DIR, OUTPUT_DIR, LOG_DIR):
         d.mkdir(parents=True, exist_ok=True)

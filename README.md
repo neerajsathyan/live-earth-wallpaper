@@ -1,6 +1,6 @@
 # Live Earth Wallpaper
 
-A macOS app that renders a live Earth day/night view as your desktop wallpaper and lock screen, centered on your geolocation.
+A macOS menu bar application that renders a live Earth day/night view as your desktop wallpaper and lock screen, centered on your geolocation.
 
 Uses NASA Blue Marble (day) and Black Marble (night) imagery, blended with a real-time solar terminator and optional live cloud overlay. Renders either an orthographic globe or a flat map projection.
 
@@ -13,44 +13,83 @@ Inspired by [blairw/liveworldmap](https://github.com/blairw/liveworldmap).
 - Live cloud overlay from [clouds.matteason.co.uk](https://clouds.matteason.co.uk) (updated every ~3 hours)
 - Auto-detects your location via IP geolocation (or set manually)
 - Sets both desktop wallpaper and lock screen on macOS
-- Periodic updates via launchd or daemon mode
-
-## Requirements
-
-- macOS
-- Python 3.10+
+- **Menu bar app** — lives in the macOS status bar with a globe icon
+- **Automatic updates** — built-in timer updates wallpaper at a configurable interval (default: every 30 minutes)
+- Native settings window accessible from the menu bar
+- Standalone .app bundle compiled to native binary — no Python installation required
 
 ## Installation
+
+### Option A: Download the DMG (recommended)
+
+1. Download `LiveEarthWallpaper-1.0.0.dmg` from the [Releases](https://github.com/neerajsathyan/live-earth-wallpaper/releases) page
+2. Open the DMG and drag **Live Earth Wallpaper** to your Applications folder
+3. Launch the app — it appears in the menu bar and starts updating your wallpaper
+
+### Option B: Install with pip
+
+Requires Python 3.10+ and macOS.
+
+```bash
+pip install live-earth-wallpaper
+```
+
+### Option C: Install from source
 
 ```bash
 git clone <repo-url>
 cd live-earth-wallpaper
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -e .
+pip install .
 ```
 
 ## Quick Start
 
+### Standalone App (.app bundle)
+
+1. Launch **Live Earth Wallpaper** from Applications
+2. A globe icon appears in your menu bar
+3. NASA textures (~11 MB) download automatically on first run
+4. The wallpaper is set immediately and updates every 30 minutes
+
+### Menu Bar
+
+Click the globe icon in the menu bar to access:
+
+- **Last updated** — shows when the wallpaper was last rendered
+- **Update Now** — immediately renders and sets the wallpaper
+- **Preferences...** — opens the settings window to configure all options
+- **Quit** — stops the app and removes it from the menu bar
+
+The app runs silently in the background — no Dock icon, just the menu bar.
+
+### CLI
+
+The app also works as a command-line tool for scripting and one-off renders:
+
 ```bash
-# 1. Download NASA textures (~11 MB)
-python -m live_earth_wallpaper --setup
+# Launch the menu bar app (same as double-clicking)
+live-earth-wallpaper
 
-# 2. Render a globe and set it as your wallpaper
-python -m live_earth_wallpaper --once
+# Render once and set wallpaper, then exit
+live-earth-wallpaper --once
 
-# 3. Or just render without changing your wallpaper
-python -m live_earth_wallpaper --once --no-wallpaper
+# Just render without changing your wallpaper
+live-earth-wallpaper --once --no-wallpaper
+
+# Open the settings window
+live-earth-wallpaper --preferences
+
+# Download textures manually (happens automatically on first run)
+live-earth-wallpaper --setup
 ```
 
-The rendered image is saved to `data/output/wallpaper.png`.
-
-## Usage
+## CLI Reference
 
 ```
-python -m live_earth_wallpaper [options]
+live-earth-wallpaper [options]
 
 Options:
+  --preferences         Open the settings window
   --setup               Download NASA textures and exit
   --once                Render once and exit
   --daemon              Run continuously with a sleep loop
@@ -63,23 +102,14 @@ Options:
   -v, --verbose         Enable verbose logging
 ```
 
-### Automatic Updates
-
-Install a launchd agent to update the wallpaper on a schedule (default: every 30 minutes):
-
-```bash
-python -m live_earth_wallpaper --install-launchd
-```
-
-Logs are written to `/tmp/live-earth-wallpaper.log`. To stop:
-
-```bash
-python -m live_earth_wallpaper --uninstall-launchd
-```
+When launched without any flags, the app starts as a menu bar application with automatic wallpaper updates.
 
 ## Configuration
 
-Copy `config.example.toml` to `config.toml` and edit to taste:
+You can configure settings in two ways:
+
+1. **Settings window** — click the menu bar icon and select "Preferences...", or run `live-earth-wallpaper --preferences`
+2. **TOML config file** — edit `~/.config/live-earth-wallpaper/config.toml` directly (or copy `config.example.toml`)
 
 ```toml
 [general]
@@ -105,17 +135,31 @@ texture_resolution = "medium"    # "low", "medium", or "high"
 twilight_degrees = 6.0           # Width of the day/night transition zone
 ```
 
+All settings are optional — sensible defaults are used when no config file is present.
+
+## Data Locations
+
+| What | Path |
+|------|------|
+| Config | `~/.config/live-earth-wallpaper/config.toml` |
+| Textures | `~/Library/Application Support/LiveEarthWallpaper/textures/` |
+| Cache | `~/Library/Caches/LiveEarthWallpaper/` |
+| Output | `~/Library/Application Support/LiveEarthWallpaper/output/` |
+| Logs | `~/Library/Logs/LiveEarthWallpaper/` |
+
+When running from a development checkout, all data is stored in `data/` under the repo root instead.
+
 ## How It Works
 
 Each render cycle follows this pipeline:
 
-1. **Load textures** - NASA Blue Marble (day) and Black Marble (night)
-2. **Compute subsolar point** - Where the sun is directly overhead, via Skyfield
-3. **Generate terminator mask** - Great-circle distance from each pixel to the subsolar point, with a smooth cosine twilight gradient
-4. **Blend day/night** - Weighted blend using the terminator mask
-5. **Overlay clouds** (optional) - Live cloud imagery composited on top
-6. **Project** - Orthographic globe (centered on your location) or recentered flat map
-7. **Set wallpaper** - Desktop via PyObjC `NSWorkspace`, lock screen via cached image replacement
+1. **Load textures** — NASA Blue Marble (day) and Black Marble (night)
+2. **Compute subsolar point** — Where the sun is directly overhead, via Skyfield
+3. **Generate terminator mask** — Great-circle distance from each pixel to the subsolar point, with a smooth cosine twilight gradient
+4. **Blend day/night** — Weighted blend using the terminator mask
+5. **Overlay clouds** (optional) — Live cloud imagery composited on top
+6. **Project** — Orthographic globe (centered on your location) or recentered flat map
+7. **Set wallpaper** — Desktop via PyObjC `NSWorkspace`, lock screen via cached image replacement
 
 ## Imagery Sources
 
@@ -125,32 +169,56 @@ Each render cycle follows this pipeline:
 | Night | [NASA Black Marble](https://visibleearth.nasa.gov/images/79765) | ~4 MB |
 | Clouds | [clouds.matteason.co.uk](https://clouds.matteason.co.uk) | ~2 MB |
 
+## Building the .app Bundle
+
+Uses [Nuitka](https://nuitka.net/) to compile Python to a native binary — no Python interpreter bundled:
+
+```bash
+# Install build dependencies
+pip install -e ".[dev]"
+
+# Build standalone .app + DMG (~68 MB)
+bash build.sh
+
+# Or dev build (faster iteration, not standalone)
+bash build.sh --dev
+```
+
+The built app and DMG will be in `dist/`.
+
 ## Project Structure
 
 ```
 live-earth-wallpaper/
 ├── pyproject.toml
+├── main.py                  # Nuitka entry point
+├── build.sh                 # Build script (Nuitka → .app + DMG)
 ├── config.example.toml
+├── assets/                  # App icon
 ├── src/live_earth_wallpaper/
 │   ├── __main__.py          # Entry point, render pipeline
 │   ├── cli.py               # Argument parsing
-│   ├── config.py            # TOML config with dataclass defaults
+│   ├── config.py            # Config + path resolution
 │   ├── solar.py             # Subsolar point + terminator mask
 │   ├── projection.py        # Orthographic globe + flat map
 │   ├── compositor.py        # Day/night blending + cloud overlay
 │   ├── clouds.py            # Cloud map fetcher with caching
 │   ├── geolocation.py       # IP-based location with caching
+│   ├── preferences.py       # Menu bar app, settings window, update timer
 │   ├── wallpaper.py         # macOS wallpaper + lock screen setter
 │   ├── textures.py          # NASA texture downloader
 │   ├── screen.py            # Screen resolution detection
 │   └── scheduler.py         # launchd plist management
-├── data/                    # Runtime data (gitignored)
 └── tests/
 ```
 
-## Running Tests
+## Development
 
 ```bash
+git clone <repo-url>
+cd live-earth-wallpaper
+python3 -m venv .venv
+source .venv/bin/activate
 pip install -e ".[dev]"
 pytest
 ```

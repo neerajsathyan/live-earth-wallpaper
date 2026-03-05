@@ -13,6 +13,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
 
     parser.add_argument(
+        "--preferences",
+        action="store_true",
+        help="Open the preferences window",
+    )
+    parser.add_argument(
         "--once",
         action="store_true",
         help="Render once and exit (default: render + set wallpaper)",

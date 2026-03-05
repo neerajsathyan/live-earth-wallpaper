@@ -4,14 +4,31 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "live-earth-wallpaper"
-version = "0.1.0"
-description = "Live Earth day/night wallpaper for macOS"
+version = "1.0.0"
+description = "Live Earth day/night wallpaper for macOS — orthographic globe with real-time solar terminator and cloud overlay"
+readme = "README.md"
+license = "MIT"
 requires-python = ">=3.10"
+authors = [
+    { name = "Live Earth Wallpaper Contributors" },
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: MacOS X",
+    "Intended Audience :: End Users/Desktop",
+
+    "Operating System :: MacOS",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Desktop Environment",
+]
 dependencies = [
     "skyfield>=1.48",
     "Pillow>=10.0",
     "numpy>=1.24",
-    "scipy>=1.11",
     "requests>=2.31",
     "pyobjc-framework-Cocoa>=10.0",
     "tomli>=2.0; python_version < '3.11'",
@@ -20,10 +37,16 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "pytest>=7.0",
+    "nuitka>=2.0",
+    "ordered-set>=4.1",
 ]
 
 [project.scripts]
 live-earth-wallpaper = "live_earth_wallpaper.__main__:main"
+
+[project.urls]
+Homepage = "https://github.com/neerajsathyan/live-earth-wallpaper"
+Repository = "https://github.com/neerajsathyan/live-earth-wallpaper"
 
 [tool.setuptools.packages.find]
 where = ["src"]

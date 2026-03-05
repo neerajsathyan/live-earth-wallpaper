@@ -6,12 +6,39 @@ import logging
 import subprocess
 import sys
 import time
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 from .cli import parse_args
-from .config import AppConfig, ensure_dirs, load_config, OUTPUT_DIR
+from .config import AppConfig, ensure_dirs, load_config, LOG_DIR, OUTPUT_DIR
 
 logger = logging.getLogger("live_earth_wallpaper")
+
+
+def _setup_logging(verbose: bool = False):
+    """Configure console + rotating file logging."""
+    level = logging.DEBUG if verbose else logging.INFO
+    fmt = logging.Formatter(
+        "%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+        datefmt="%H:%M:%S",
+    )
+
+    root = logging.getLogger()
+    root.setLevel(level)
+
+    # Console handler
+    console = logging.StreamHandler(sys.stdout)
+    console.setFormatter(fmt)
+    root.addHandler(console)
+
+    # File handler (rotating, 5 MB, 2 backups)
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    log_file = LOG_DIR / "live-earth-wallpaper.log"
+    file_handler = RotatingFileHandler(
+        log_file, maxBytes=5 * 1024 * 1024, backupCount=2,
+    )
+    file_handler.setFormatter(fmt)
+    root.addHandler(file_handler)
 
 
 def render(config: AppConfig, view_override: str | None = None) -> Path:
@@ -103,30 +130,55 @@ def render(config: AppConfig, view_override: str | None = None) -> Path:
         logger.info("Rendering flat map...")
         result = flat_projection(composite, center_lon, (screen_w, screen_h))
 
-    # 9. Save output
+    # 9. Save output — alternate between two filenames so macOS sees a new
+    #    URL each time and actually reloads the image.
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    output_path = OUTPUT_DIR / "wallpaper.png"
+    slot = 0
+    if (OUTPUT_DIR / "wallpaper_0.png").exists():
+        slot = 1
+    if (OUTPUT_DIR / "wallpaper_1.png").exists():
+        slot = 0
+    # Pick whichever slot does NOT currently exist (i.e. was cleaned up last time)
+    output_path = OUTPUT_DIR / f"wallpaper_{slot}.png"
+    other_path = OUTPUT_DIR / f"wallpaper_{1 - slot}.png"
     result.save(output_path, "PNG")
+    # Remove the old slot so next run picks it
+    other_path.unlink(missing_ok=True)
     logger.info("Saved: %s", output_path)
 
     return output_path
 
 
+def _auto_setup(config: AppConfig):
+    """Download textures if missing (first-run experience)."""
+    from .config import TEXTURES_DIR
+    day_path = TEXTURES_DIR / "day.jpg"
+    night_path = TEXTURES_DIR / "night.jpg"
+
+    if day_path.exists() and night_path.exists():
+        return
+
+    logger.info("First launch — downloading NASA textures (~11 MB)...")
+    from .textures import download_textures
+    download_textures(resolution=config.imagery.texture_resolution)
+    logger.info("Textures downloaded successfully!")
+
+
 def main():
     args = parse_args()
 
-    # Configure logging
-    level = logging.DEBUG if args.verbose else logging.INFO
-    logging.basicConfig(
-        level=level,
-        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-        datefmt="%H:%M:%S",
-    )
+    _setup_logging(verbose=args.verbose)
 
     ensure_dirs()
 
     config_path = Path(args.config) if args.config else None
     config = load_config(config_path)
+
+    # Handle --preferences
+    if args.preferences:
+        from .preferences import open_app
+        open_app()
+        return
 
     # Handle --setup
     if args.setup:
@@ -146,6 +198,16 @@ def main():
         from .scheduler import uninstall_launchd
         uninstall_launchd()
         return
+
+    # If no actionable CLI flags, launch menu bar app
+    has_action = args.once or args.daemon or args.output or args.no_wallpaper or args.view
+    if not has_action:
+        from .preferences import open_app
+        open_app()
+        return
+
+    # Auto-download textures on first run
+    _auto_setup(config)
 
     # Handle --daemon
     if args.daemon:

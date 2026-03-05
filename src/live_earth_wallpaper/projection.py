@@ -1,6 +1,6 @@
 """Orthographic globe projection and equirectangular recentering.
 
-Pure numpy/scipy implementation — no cartopy or basemap required.
+Pure numpy implementation — no cartopy, basemap, or scipy required.
 """
 
 from __future__ import annotations
@@ -9,9 +9,39 @@ import logging
 
 import numpy as np
 from PIL import Image
-from scipy.ndimage import map_coordinates
 
 logger = logging.getLogger(__name__)
+
+
+def _bilinear_sample(
+    image_2d: np.ndarray, coords_y: np.ndarray, coords_x: np.ndarray,
+) -> np.ndarray:
+    """Bilinear interpolation with edge wrapping.
+
+    Equivalent to scipy.ndimage.map_coordinates(image_2d, [coords_y, coords_x],
+    order=1, mode="wrap") but implemented in pure numpy.
+    """
+    h, w = image_2d.shape
+
+    y0 = np.floor(coords_y).astype(np.intp)
+    x0 = np.floor(coords_x).astype(np.intp)
+    dy = coords_y - y0
+    dx = coords_x - x0
+
+    # Wrap around edges
+    y0 = y0 % h
+    y1 = (y0 + 1) % h
+    x0 = x0 % w
+    x1 = (x0 + 1) % w
+
+    # Four corner values
+    v00 = image_2d[y0, x0]
+    v01 = image_2d[y0, x1]
+    v10 = image_2d[y1, x0]
+    v11 = image_2d[y1, x1]
+
+    # Bilinear blend
+    return v00 * (1 - dy) * (1 - dx) + v01 * (1 - dy) * dx + v10 * dy * (1 - dx) + v11 * dy * dx
 
 
 def orthographic_projection(
@@ -42,12 +72,15 @@ def orthographic_projection(
     clon = np.radians(center_lon)
     sin_clat, cos_clat = np.sin(clat), np.cos(clat)
 
+    # Add padding so the atmospheric glow isn't clipped
+    padding = int(output_size * 0.12) if glow else 0
     radius = output_size // 2
-    out_size = output_size
+    out_size = output_size + 2 * padding
+    center = out_size // 2
 
     # Create output pixel coordinate grid
-    y_out = np.arange(out_size, dtype=np.float32) - radius
-    x_out = np.arange(out_size, dtype=np.float32) - radius
+    y_out = np.arange(out_size, dtype=np.float32) - center
+    x_out = np.arange(out_size, dtype=np.float32) - center
     xg, yg = np.meshgrid(x_out, y_out)
 
     # Normalize to unit sphere
@@ -84,53 +117,58 @@ def orthographic_projection(
     tex_y = (np.pi / 2 - lat) / np.pi * (h - 1)
     tex_x = ((lon + np.pi) % (2 * np.pi)) / (2 * np.pi) * (w - 1)
 
-    # Sample each channel using bilinear interpolation
-    output = np.full((out_size, out_size, 3), background_color, dtype=np.float32)
+    # Sample each channel using bilinear interpolation (RGBA output)
+    output = np.zeros((out_size, out_size, 4), dtype=np.float32)
 
     for ch in range(3):
-        sampled = map_coordinates(
-            src[:, :, ch],
-            [tex_y, tex_x],
-            order=1,
-            mode="wrap",
-        )
-        output[:, :, ch] = np.where(globe_mask, sampled, output[:, :, ch])
+        sampled = _bilinear_sample(src[:, :, ch], tex_y, tex_x)
+        output[:, :, ch] = np.where(globe_mask, sampled, 0.0)
+
+    # Alpha channel: fully opaque on globe, transparent outside
+    alpha = np.where(globe_mask, 255.0, 0.0)
 
     # Atmospheric glow effect
     if glow:
-        glow_width = 0.08
-        glow_color = np.array([100, 150, 255], dtype=np.float32)
+        glow_width = 0.18
+        glow_color = np.array([100, 160, 255], dtype=np.float32)
 
-        # Outer glow: just beyond the globe edge
+        # Outer glow: soft halo just beyond the globe edge
         outer_dist = rho - 1.0
         outer_mask = (outer_dist > 0) & (outer_dist < glow_width)
         outer_alpha = np.where(
             outer_mask,
-            (1.0 - outer_dist / glow_width) ** 2 * 0.4,
+            np.clip(1.0 - outer_dist / glow_width, 0, 1) ** 2.0 * 0.7,
             0.0,
         )
 
-        # Inner rim darkening/blueing
+        # Inner rim: atmospheric blue fringe along the limb
+        inner_width = glow_width * 3
         inner_dist = 1.0 - rho
-        inner_mask = globe_mask & (inner_dist < glow_width * 2)
+        inner_mask = globe_mask & (inner_dist < inner_width)
         inner_alpha = np.where(
             inner_mask,
-            (1.0 - inner_dist / (glow_width * 2)) ** 3 * 0.3,
+            np.clip(1.0 - inner_dist / inner_width, 0, 1) ** 2.0 * 0.55,
             0.0,
         )
 
         for ch in range(3):
+            # Outer glow on transparent pixels
             output[:, :, ch] = (
                 output[:, :, ch] * (1 - outer_alpha) + glow_color[ch] * outer_alpha
             )
+            # Inner rim bluing on globe pixels
             output[:, :, ch] = np.where(
                 globe_mask,
                 output[:, :, ch] * (1 - inner_alpha) + glow_color[ch] * inner_alpha,
                 output[:, :, ch],
             )
 
+        # Make outer glow pixels visible in alpha
+        alpha = np.where(outer_mask, np.maximum(alpha, outer_alpha * 255), alpha)
+
+    output[:, :, 3] = alpha
     output = np.clip(output, 0, 255).astype(np.uint8)
-    return Image.fromarray(output, "RGB")
+    return Image.fromarray(output, "RGBA")
 
 
 def flat_projection(
@@ -192,5 +230,9 @@ def place_globe_on_canvas(
     x_offset = (canvas_w - target_size) // 2
     y_offset = (canvas_h - target_size) // 2
 
-    canvas.paste(globe, (x_offset, y_offset))
+    # Use alpha channel for compositing if available
+    if globe.mode == "RGBA":
+        canvas.paste(globe, (x_offset, y_offset), globe)
+    else:
+        canvas.paste(globe, (x_offset, y_offset))
     return canvas

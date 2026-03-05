@@ -16,7 +16,7 @@ def test_orthographic_output_size(synthetic_day):
     """Orthographic projection should produce a square image."""
     result = orthographic_projection(synthetic_day, 0.0, 0.0, output_size=256, glow=False)
     assert result.size == (256, 256)
-    assert result.mode == "RGB"
+    assert result.mode == "RGBA"
 
 
 def test_orthographic_has_globe_content(synthetic_day):
@@ -25,17 +25,16 @@ def test_orthographic_has_globe_content(synthetic_day):
     result = orthographic_projection(synthetic_day, 0.0, 0.0, output_size=128, background_color=bg, glow=False)
     arr = np.array(result)
     center = arr[64, 64]
-    # Center should NOT be the background color (it's the texture)
-    assert not np.array_equal(center, bg)
+    # Center should be opaque (on the globe)
+    assert center[3] == 255
 
 
-def test_orthographic_background_in_corners(synthetic_day):
-    """Corners should be background color (outside globe disc)."""
-    bg = (0, 0, 17)
-    result = orthographic_projection(synthetic_day, 0.0, 0.0, output_size=128, background_color=bg, glow=False)
+def test_orthographic_transparent_corners(synthetic_day):
+    """Corners should be transparent (outside globe disc)."""
+    result = orthographic_projection(synthetic_day, 0.0, 0.0, output_size=128, glow=False)
     arr = np.array(result)
     corner = arr[0, 0]
-    assert np.array_equal(corner, bg)
+    assert corner[3] == 0  # alpha should be fully transparent
 
 
 def test_flat_projection_size(synthetic_day):

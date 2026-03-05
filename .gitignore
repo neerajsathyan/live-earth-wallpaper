@@ -1,6 +1,7 @@
 data/textures/
 data/cache/
 data/output/
+data/logs/
 __pycache__/
 *.pyc
 *.egg-info/
@@ -13,3 +14,5 @@ CLAUDE.md
 
 #config
 config.toml
+
+.DS_Store
