@@ -43,3 +43,18 @@ def test_load_config_partial(tmp_path):
     assert config.general.view_mode == "flat"
     assert config.general.update_interval_minutes == 30  # default
     assert config.location.mode == "auto"  # default section
+
+
+def test_default_imagery_source_is_satellite():
+    assert AppConfig().imagery.source == "satellite"
+
+
+def test_save_config_roundtrip(tmp_path):
+    from live_earth_wallpaper.config import save_config
+
+    config = AppConfig()
+    config.imagery.source = "blue_marble"
+    config.imagery.satellite_update_interval_hours = 6
+    path = save_config(config, tmp_path / "config.toml")
+    loaded = load_config(path)
+    assert loaded == config

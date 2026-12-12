@@ -14,11 +14,18 @@ else:
     import tomli as tomllib
 
 APP_NAME = "LiveEarthWallpaper"
+APP_VERSION = "1.1.0"
+USER_AGENT = f"LiveEarthWallpaper/{APP_VERSION} (macOS)"
+
+# Rendered wallpaper files. Two alternating names are used so macOS sees a new
+# URL on each update and reloads the image; only one exists at a time.
+OUTPUT_EXT = "jpg"
+OUTPUT_SLOTS = ("wallpaper_0", "wallpaper_1")
 
 
 def _is_bundled() -> bool:
-    """Return True if running inside a macOS .app bundle."""
-    return "Contents/Resources" in str(Path(__file__).resolve())
+    """Return True if running inside a macOS .app bundle (py2app or Nuitka)."""
+    return ".app/Contents/" in str(Path(__file__).resolve())
 
 
 def _is_dev() -> bool:
@@ -87,6 +94,11 @@ class DisplayConfig:
 
 @dataclass
 class ImageryConfig:
+    # "satellite": real NASA VIIRS imagery from the last ~24 h (actual clouds,
+    #              snow and smoke), refreshed every satellite_update_interval_hours.
+    # "blue_marble": cloud-free NASA Blue Marble for the current month.
+    source: str = "satellite"
+    satellite_update_interval_hours: int = 3
     cloud_overlay: bool = True
     cloud_update_interval_hours: int = 3
     texture_resolution: str = "medium"
@@ -191,3 +203,44 @@ def ensure_dirs():
     """Create data directories if they don't exist."""
     for d in (TEXTURES_DIR, CACHE_DIR, OUTPUT_DIR, LOG_DIR):
         d.mkdir(parents=True, exist_ok=True)
+
+
+def output_paths() -> list[Path]:
+    """All possible rendered-wallpaper paths (only one exists at a time)."""
+    return [OUTPUT_DIR / f"{slot}.{OUTPUT_EXT}" for slot in OUTPUT_SLOTS]
+
+
+def latest_output_path() -> Optional[Path]:
+    """The most recently rendered wallpaper, or None."""
+    existing = [p for p in output_paths() if p.exists()]
+    if not existing:
+        return None
+    return max(existing, key=lambda p: p.stat().st_mtime)
+
+
+def cleanup_legacy_files() -> int:
+    """Delete files written by older versions that are no longer used.
+
+    Returns the number of bytes freed.
+    """
+    import shutil
+
+    freed = 0
+    targets = [
+        CACHE_DIR / "skyfield",         # 16 MB JPL ephemeris (replaced by analytic solar math)
+        *OUTPUT_DIR.glob("*.png"),      # full-size PNG wallpapers (now JPEG)
+        *OUTPUT_DIR.glob("*.part"),
+        *CACHE_DIR.glob("*.part"),
+        *TEXTURES_DIR.glob("*.part"),
+    ]
+    for t in targets:
+        try:
+            if t.is_dir():
+                freed += sum(f.stat().st_size for f in t.rglob("*") if f.is_file())
+                shutil.rmtree(t)
+            elif t.exists():
+                freed += t.stat().st_size
+                t.unlink()
+        except OSError:
+            pass
+    return freed

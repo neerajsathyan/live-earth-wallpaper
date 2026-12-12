@@ -10,7 +10,15 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 from .cli import parse_args
-from .config import AppConfig, ensure_dirs, load_config, LOG_DIR, OUTPUT_DIR
+from .config import (
+    AppConfig,
+    LOG_DIR,
+    OUTPUT_DIR,
+    cleanup_legacy_files,
+    ensure_dirs,
+    load_config,
+    output_paths,
+)
 
 logger = logging.getLogger("live_earth_wallpaper")
 
@@ -31,11 +39,11 @@ def _setup_logging(verbose: bool = False):
     console.setFormatter(fmt)
     root.addHandler(console)
 
-    # File handler (rotating, 5 MB, 2 backups)
+    # File handler (rotating, 1 MB, 1 backup — at most ~2 MB on disk)
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     log_file = LOG_DIR / "live-earth-wallpaper.log"
     file_handler = RotatingFileHandler(
-        log_file, maxBytes=5 * 1024 * 1024, backupCount=2,
+        log_file, maxBytes=1024 * 1024, backupCount=1,
     )
     file_handler.setFormatter(fmt)
     root.addHandler(file_handler)
@@ -45,13 +53,16 @@ def render(config: AppConfig, view_override: str | None = None) -> Path:
     """Execute the full render pipeline and return the output image path.
 
     Pipeline:
-      1. Load textures
-      2. Compute subsolar point + terminator mask
-      3. Blend day/night
-      4. Optionally overlay clouds
-      5. Project (globe or flat)
-      6. Save output
+      1. Load base textures (current month's Blue Marble + night lights)
+      2. Optionally replace the day texture with live satellite imagery
+      3. Compute subsolar point + terminator mask
+      4. Blend day/night
+      5. Optionally overlay live clouds
+      6. Project (globe or flat)
+      7. Save output as JPEG
     """
+    import numpy as np
+
     from .clouds import fetch_clouds
     from .compositor import blend_day_night, overlay_clouds
     from .geolocation import get_location
@@ -62,17 +73,26 @@ def render(config: AppConfig, view_override: str | None = None) -> Path:
 
     # 1. Load textures
     logger.info("Loading textures...")
-    day, night = load_textures()
+    day, night = load_textures(resolution=config.imagery.texture_resolution)
     tex_w, tex_h = day.size
     logger.info("Texture size: %dx%d", tex_w, tex_h)
 
-    # 2. Compute subsolar point
-    logger.info("Computing subsolar point...")
+    # 2. Live satellite imagery for the day side
+    coverage = None  # float (H, W): 1 where the day side is real satellite data
+    if config.imagery.source == "satellite":
+        from .satellite import fetch_satellite_day
+        logger.info("Updating satellite imagery...")
+        sat = fetch_satellite_day(
+            day, ttl_hours=config.imagery.satellite_update_interval_hours,
+        )
+        if sat is not None:
+            day = sat.image
+            coverage = np.asarray(sat.coverage, dtype=np.float32) / 255.0
+            del sat
+
+    # 3. Compute subsolar point + terminator mask
     ss_lat, ss_lon = subsolar_point()
     logger.info("Subsolar point: lat=%.2f, lon=%.2f", ss_lat, ss_lon)
-
-    # 3. Compute terminator mask
-    logger.info("Computing terminator mask...")
     mask = terminator_mask(
         tex_h, tex_w, ss_lat, ss_lon,
         twilight_deg=config.terminator.twilight_degrees,
@@ -81,14 +101,23 @@ def render(config: AppConfig, view_override: str | None = None) -> Path:
     # 4. Blend day/night
     logger.info("Blending day/night textures...")
     composite = blend_day_night(day, night, mask)
+    del day, night
 
     # 5. Optionally overlay clouds
     if config.imagery.cloud_overlay:
         logger.info("Fetching cloud overlay...")
         cloud_img = fetch_clouds(ttl_hours=config.imagery.cloud_update_interval_hours)
         if cloud_img is not None:
-            logger.info("Applying cloud overlay...")
-            composite = overlay_clouds(composite, cloud_img, opacity=0.4)
+            # Satellite imagery already shows real clouds on the day side, so
+            # draw the live cloud map only at night and where there is no
+            # satellite coverage (Blue Marble fill).
+            weight = None
+            if coverage is not None:
+                coverage *= mask
+                weight = np.subtract(1.0, coverage, out=coverage)
+            composite = overlay_clouds(
+                composite, cloud_img, opacity=0.4, weight=weight, day_mask=mask,
+            )
         else:
             logger.info("No cloud data available, skipping overlay")
 
@@ -105,7 +134,7 @@ def render(config: AppConfig, view_override: str | None = None) -> Path:
     if config.display.resolution == "auto":
         screen_w, screen_h = get_screen_resolution()
     else:
-        parts = config.display.resolution.split("x")
+        parts = config.display.resolution.lower().split("x")
         screen_w, screen_h = int(parts[0]), int(parts[1])
     logger.info("Screen resolution: %dx%d", screen_w, screen_h)
 
@@ -125,41 +154,54 @@ def render(config: AppConfig, view_override: str | None = None) -> Path:
             background_color=bg_color,
             glow=True,
         )
+        del composite
         result = place_globe_on_canvas(globe, (screen_w, screen_h), bg_color)
+        del globe
     else:
         logger.info("Rendering flat map...")
         result = flat_projection(composite, center_lon, (screen_w, screen_h))
+        del composite
 
-    # 9. Save output — alternate between two filenames so macOS sees a new
-    #    URL each time and actually reloads the image.
+    return save_output(result)
+
+
+def save_output(image) -> Path:
+    """Save the rendered wallpaper and delete the previous one.
+
+    Saved as high-quality JPEG (typically 5-10x smaller than PNG). Two
+    alternating filenames are used so macOS sees a new URL each time and
+    actually reloads the picture; only one file is ever kept on disk.
+    """
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    slot = 0
-    if (OUTPUT_DIR / "wallpaper_0.png").exists():
-        slot = 1
-    if (OUTPUT_DIR / "wallpaper_1.png").exists():
-        slot = 0
-    # Pick whichever slot does NOT currently exist (i.e. was cleaned up last time)
-    output_path = OUTPUT_DIR / f"wallpaper_{slot}.png"
-    other_path = OUTPUT_DIR / f"wallpaper_{1 - slot}.png"
-    result.save(output_path, "PNG")
-    # Remove the old slot so next run picks it
-    other_path.unlink(missing_ok=True)
-    logger.info("Saved: %s", output_path)
+    paths = output_paths()
+    existing = [p for p in paths if p.exists()]
+    current = max(existing, key=lambda p: p.stat().st_mtime) if existing else paths[1]
+    output_path = paths[0] if current == paths[1] else paths[1]
 
+    tmp = output_path.with_suffix(".part")
+    image.convert("RGB").save(tmp, "JPEG", quality=92, optimize=True, progressive=True)
+    tmp.replace(output_path)
+
+    for p in paths:
+        if p != output_path:
+            p.unlink(missing_ok=True)
+
+    logger.info("Saved: %s (%d KB)", output_path, output_path.stat().st_size // 1024)
     return output_path
 
 
 def _auto_setup(config: AppConfig):
-    """Download textures if missing (first-run experience)."""
-    from .config import TEXTURES_DIR
-    day_path = TEXTURES_DIR / "day.jpg"
-    night_path = TEXTURES_DIR / "night.jpg"
+    """Download textures if missing (first run, or a new month)."""
+    from .textures import download_textures, textures_present
 
-    if day_path.exists() and night_path.exists():
+    freed = cleanup_legacy_files()
+    if freed:
+        logger.info("Removed obsolete files from older versions (%.1f MB freed)", freed / 1e6)
+
+    if textures_present():
         return
 
-    logger.info("First launch — downloading NASA textures (~11 MB)...")
-    from .textures import download_textures
+    logger.info("Downloading NASA base textures (~3.5 MB)...")
     download_textures(resolution=config.imagery.texture_resolution)
     logger.info("Textures downloaded successfully!")
 

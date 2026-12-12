@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "live-earth-wallpaper"
-version = "1.0.0"
-description = "Live Earth day/night wallpaper for macOS — orthographic globe with real-time solar terminator and cloud overlay"
+version = "1.1.0"
+description = "Live Earth wallpaper for macOS — near-real-time NASA satellite imagery, real-time day/night terminator and cloud overlay"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.10"
@@ -26,7 +26,6 @@ classifiers = [
     "Topic :: Desktop Environment",
 ]
 dependencies = [
-    "skyfield>=1.48",
     "Pillow>=10.0",
     "numpy>=1.24",
     "requests>=2.31",

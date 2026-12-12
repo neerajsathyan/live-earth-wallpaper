@@ -97,8 +97,10 @@ def set_lock_screen(image_path: Path) -> bool:
 
     lockscreen_dir = Path.home() / "Library" / "Caches" / "Desktop Pictures" / uuid
     if not lockscreen_dir.exists():
-        logger.warning("Lock screen cache directory not found: %s", lockscreen_dir)
-        return False
+        # macOS 14 (Sonoma) and later have no separate lock screen image: the
+        # lock screen shows the desktop wallpaper, which is already set.
+        logger.debug("No lock screen cache (%s); lock screen follows desktop", lockscreen_dir)
+        return True
 
     lockscreen_path = lockscreen_dir / "lockscreen.png"
 

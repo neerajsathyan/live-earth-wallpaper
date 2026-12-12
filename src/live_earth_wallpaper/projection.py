@@ -6,6 +6,7 @@ Pure numpy implementation — no cartopy, basemap, or scipy required.
 from __future__ import annotations
 
 import logging
+import math
 
 import numpy as np
 from PIL import Image
@@ -65,12 +66,14 @@ def orthographic_projection(
     Returns:
         Square image of the orthographic globe
     """
-    src = np.asarray(equirect, dtype=np.float32)
+    # Keep the source as uint8 (sampling upcasts only the sampled pixels)
+    src = np.asarray(equirect.convert("RGB"))
     h, w, _ = src.shape
 
-    clat = np.radians(center_lat)
-    clon = np.radians(center_lon)
-    sin_clat, cos_clat = np.sin(clat), np.cos(clat)
+    # Python floats (not np.float64) so the grids below stay float32
+    clat = math.radians(center_lat)
+    clon = math.radians(center_lon)
+    sin_clat, cos_clat = math.sin(clat), math.cos(clat)
 
     # Add padding so the atmospheric glow isn't clipped
     padding = int(output_size * 0.12) if glow else 0
@@ -78,10 +81,24 @@ def orthographic_projection(
     out_size = output_size + 2 * padding
     center = out_size // 2
 
-    # Create output pixel coordinate grid
-    y_out = np.arange(out_size, dtype=np.float32) - center
-    x_out = np.arange(out_size, dtype=np.float32) - center
-    xg, yg = np.meshgrid(x_out, y_out)
+    output = np.zeros((out_size, out_size, 4), dtype=np.uint8)
+    x_out = (np.arange(out_size, dtype=np.float32) - center)[np.newaxis, :]
+
+    # Render in horizontal strips to bound peak memory (~25 temporaries per pixel)
+    strip = max(1, (1 << 18) // out_size)
+    for y0 in range(0, out_size, strip):
+        y1 = min(out_size, y0 + strip)
+        y_out = (np.arange(y0, y1, dtype=np.float32) - center)[:, np.newaxis]
+        output[y0:y1] = _ortho_strip(
+            src, h, w, x_out, y_out, radius, sin_clat, cos_clat, clat, clon, glow,
+        )
+
+    return Image.fromarray(output, "RGBA")
+
+
+def _ortho_strip(src, h, w, x_out, y_out, radius, sin_clat, cos_clat, clat, clon, glow):
+    """Render rows of the orthographic globe. Returns uint8 (rows, cols, 4)."""
+    xg, yg = np.broadcast_arrays(x_out, y_out)
 
     # Normalize to unit sphere
     xn = xg / radius
@@ -118,7 +135,7 @@ def orthographic_projection(
     tex_x = ((lon + np.pi) % (2 * np.pi)) / (2 * np.pi) * (w - 1)
 
     # Sample each channel using bilinear interpolation (RGBA output)
-    output = np.zeros((out_size, out_size, 4), dtype=np.float32)
+    output = np.zeros(xn.shape + (4,), dtype=np.float32)
 
     for ch in range(3):
         sampled = _bilinear_sample(src[:, :, ch], tex_y, tex_x)
@@ -167,8 +184,7 @@ def orthographic_projection(
         alpha = np.where(outer_mask, np.maximum(alpha, outer_alpha * 255), alpha)
 
     output[:, :, 3] = alpha
-    output = np.clip(output, 0, 255).astype(np.uint8)
-    return Image.fromarray(output, "RGBA")
+    return np.clip(output, 0, 255).astype(np.uint8)
 
 
 def flat_projection(

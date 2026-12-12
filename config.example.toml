@@ -13,9 +13,11 @@ resolution = "auto"
 background_color = "#000011"
 
 [imagery]
+source = "satellite"             # "satellite" (live NASA VIIRS) or "blue_marble"
+satellite_update_interval_hours = 3
 cloud_overlay = true
 cloud_update_interval_hours = 3
-texture_resolution = "medium"    # low/medium/high
+texture_resolution = "medium"    # low (2048px) / medium (4096px) / high (5400px)
 
 [terminator]
 twilight_degrees = 6.0

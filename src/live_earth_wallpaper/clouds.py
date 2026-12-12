@@ -9,7 +9,7 @@ from pathlib import Path
 import requests
 from PIL import Image
 
-from .config import CACHE_DIR
+from .config import CACHE_DIR, USER_AGENT
 
 logger = logging.getLogger(__name__)
 
@@ -43,11 +43,15 @@ def fetch_clouds(ttl_hours: int = 3) -> Image.Image | None:
     # Download fresh cloud map
     try:
         logger.info("Downloading cloud map...")
-        resp = requests.get(CLOUD_URL, timeout=60)
+        resp = requests.get(CLOUD_URL, timeout=(10, 60),
+                            headers={"User-Agent": USER_AGENT})
         resp.raise_for_status()
 
         CACHE_DIR.mkdir(parents=True, exist_ok=True)
-        CLOUD_CACHE.write_bytes(resp.content)
+        tmp = CLOUD_CACHE.with_suffix(".part")
+        tmp.write_bytes(resp.content)
+        Image.open(tmp).verify()  # don't replace a good cache with a bad download
+        tmp.replace(CLOUD_CACHE)
         CLOUD_META.write_text(str(time.time()))
 
         logger.info("Cloud map downloaded (%d KB)", len(resp.content) // 1024)

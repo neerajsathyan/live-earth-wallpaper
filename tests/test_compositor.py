@@ -64,3 +64,15 @@ def test_overlay_clouds_resize():
     clouds = Image.new("L", (400, 200), 128)
     result = overlay_clouds(base, clouds, opacity=0.5)
     assert result.size == base.size
+
+
+def test_overlay_clouds_weight_limits_to_masked_area(synthetic_day, synthetic_clouds):
+    """A zero weight suppresses clouds; weight=1 matches the unweighted overlay."""
+    h, w = 180, 360
+    weight = np.zeros((h, w), dtype=np.float32)
+    weight[:, w // 2 :] = 1.0
+    result = np.array(overlay_clouds(synthetic_day, synthetic_clouds, 0.5, weight=weight))
+    full = np.array(overlay_clouds(synthetic_day, synthetic_clouds, 0.5))
+    day = np.array(synthetic_day)
+    np.testing.assert_array_equal(result[:, : w // 2], day[:, : w // 2])
+    np.testing.assert_array_equal(result[:, w // 2 :], full[:, w // 2 :])

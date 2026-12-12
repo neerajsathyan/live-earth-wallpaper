@@ -9,7 +9,7 @@ from pathlib import Path
 
 import requests
 
-from .config import CACHE_DIR
+from .config import CACHE_DIR, USER_AGENT
 
 logger = logging.getLogger(__name__)
 
@@ -17,16 +17,22 @@ CACHE_FILE = CACHE_DIR / "geolocation.json"
 CACHE_TTL = 24 * 3600  # 24 hours
 
 # Free IP geolocation APIs (no key required)
+# HTTPS providers first; ip-api.com's free tier is HTTP-only so it is last.
 _APIS = [
     {
-        "url": "http://ip-api.com/json/?fields=lat,lon",
-        "lat_key": "lat",
-        "lon_key": "lon",
+        "url": "https://ipwho.is/?fields=latitude,longitude",
+        "lat_key": "latitude",
+        "lon_key": "longitude",
     },
     {
         "url": "https://ipapi.co/json/",
         "lat_key": "latitude",
         "lon_key": "longitude",
+    },
+    {
+        "url": "http://ip-api.com/json/?fields=lat,lon",
+        "lat_key": "lat",
+        "lon_key": "lon",
     },
 ]
 
@@ -45,7 +51,7 @@ def get_location() -> tuple[float, float]:
 
     for api in _APIS:
         try:
-            resp = requests.get(api["url"], timeout=10)
+            resp = requests.get(api["url"], timeout=10, headers={"User-Agent": USER_AGENT})
             resp.raise_for_status()
             data = resp.json()
             lat = float(data[api["lat_key"]])

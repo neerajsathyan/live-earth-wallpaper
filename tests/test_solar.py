@@ -58,3 +58,23 @@ def test_terminator_mask_no_twilight():
     mask = terminator_mask(180, 360, 0.0, 0.0, twilight_deg=0.0)
     unique = np.unique(mask)
     assert set(unique) == {0.0, 1.0}
+
+
+def test_subsolar_point_march_equinox():
+    """At the March equinox the sun is overhead at the equator."""
+    dt = datetime(2024, 3, 20, 3, 6, 0, tzinfo=timezone.utc)  # equinox instant
+    lat, _ = subsolar_point(dt)
+    assert abs(lat) < 0.05
+
+
+def test_subsolar_longitude_follows_utc_noon():
+    """Near 12:00 UTC the sun is overhead near Greenwich (± equation of time)."""
+    dt = datetime(2024, 6, 13, 12, 0, 0, tzinfo=timezone.utc)  # EoT ≈ 0 mid-June
+    _, lon = subsolar_point(dt)
+    assert abs(lon) < 0.5
+
+
+def test_subsolar_point_naive_datetime_is_utc():
+    aware = datetime(2025, 1, 1, 6, 0, tzinfo=timezone.utc)
+    naive = datetime(2025, 1, 1, 6, 0)
+    assert subsolar_point(aware) == subsolar_point(naive)

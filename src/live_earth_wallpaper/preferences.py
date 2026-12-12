@@ -43,8 +43,8 @@ from .config import (
     GeneralConfig,
     ImageryConfig,
     LocationConfig,
-    OUTPUT_DIR,
     TerminatorConfig,
+    latest_output_path,
     load_config,
     save_config,
 )
@@ -68,8 +68,14 @@ def _on_main_thread(fn):
     obj._fn = fn
     obj.performSelectorOnMainThread_withObject_waitUntilDone_("run:", None, True)
 
+SOURCE_LABELS = {
+    "satellite": "Live satellite (NASA VIIRS)",
+    "blue_marble": "Blue Marble (cloud-free)",
+}
+_SOURCE_BY_LABEL = {v: k for k, v in SOURCE_LABELS.items()}
+
 WINDOW_WIDTH = 500
-WINDOW_HEIGHT = 780
+WINDOW_HEIGHT = 850
 LEFT_MARGIN = 20
 LABEL_WIDTH = 180
 CONTROL_X = 210
@@ -135,13 +141,57 @@ def _make_button(title: str, x: float, y: float, width: float = 120, height: flo
 
 def _get_last_render_time() -> str:
     """Check when the wallpaper was last rendered."""
-    for name in ("wallpaper_0.png", "wallpaper_1.png"):
-        path = OUTPUT_DIR / name
-        if path.exists():
-            mtime = path.stat().st_mtime
-            dt = datetime.datetime.fromtimestamp(mtime)
-            return dt.strftime("%Y-%m-%d %H:%M:%S")
-    return "Not rendered yet"
+    path = latest_output_path()
+    if path is None:
+        return "Not rendered yet"
+    dt = datetime.datetime.fromtimestamp(path.stat().st_mtime)
+    return dt.strftime("%Y-%m-%d %H:%M")
+
+
+# =============================================================================
+# Launch at Login (SMAppService, macOS 13+)
+# =============================================================================
+
+def _sm_app_service():
+    """Return SMAppService.mainAppService(), or None if unavailable.
+
+    Only works when running from a signed .app bundle on macOS 13 or later;
+    login items registered this way appear under System Settings > General >
+    Login Items with the app's name and icon.
+    """
+    from .config import _is_bundled
+
+    # Only from our own .app — a dev run inside Homebrew's Python.app must not
+    # register Python itself as a login item.
+    if not _is_bundled():
+        return None
+    try:
+        import objc
+        sm = NSBundle.bundleWithPath_("/System/Library/Frameworks/ServiceManagement.framework")
+        if sm is None or not sm.load():
+            return None
+        return objc.lookUpClass("SMAppService").mainAppService()
+    except Exception as e:  # noqa: BLE001 — older macOS
+        logger.debug("SMAppService unavailable: %s", e)
+        return None
+
+
+def _login_item_enabled() -> bool:
+    service = _sm_app_service()
+    return service is not None and service.status() == 1  # SMAppServiceStatusEnabled
+
+
+def _set_login_item(enabled: bool) -> bool:
+    service = _sm_app_service()
+    if service is None:
+        return False
+    if enabled:
+        ok, err = service.registerAndReturnError_(None)
+    else:
+        ok, err = service.unregisterAndReturnError_(None)
+    if not ok:
+        logger.error("Could not %s login item: %s", "enable" if enabled else "disable", err)
+    return bool(ok)
 
 
 # =============================================================================
@@ -275,6 +325,16 @@ class SettingsWindowController:
         content.addSubview_(_make_section_label("Imagery", LEFT_MARGIN, y))
         y -= 30
 
+        content.addSubview_(_make_label("Earth Imagery:", LEFT_MARGIN, y))
+        self.controls["source"] = _make_popup(list(SOURCE_LABELS.values()), "", CONTROL_X, y)
+        content.addSubview_(self.controls["source"])
+        y -= 32
+
+        content.addSubview_(_make_label("Satellite Update (hours):", LEFT_MARGIN, y))
+        self.controls["satellite_update_interval_hours"] = _make_text_field("", CONTROL_X, y, 80)
+        content.addSubview_(self.controls["satellite_update_interval_hours"])
+        y -= 32
+
         content.addSubview_(_make_label("Cloud Overlay:", LEFT_MARGIN, y))
         self.controls["cloud_overlay"] = _make_checkbox(True, CONTROL_X, y)
         content.addSubview_(self.controls["cloud_overlay"])
@@ -323,6 +383,12 @@ class SettingsWindowController:
         self.controls["resolution"].setStringValue_(config.display.resolution)
         self.controls["background_color"].setStringValue_(config.display.background_color)
 
+        self.controls["source"].selectItemWithTitle_(
+            SOURCE_LABELS.get(config.imagery.source, SOURCE_LABELS["satellite"])
+        )
+        self.controls["satellite_update_interval_hours"].setStringValue_(
+            str(config.imagery.satellite_update_interval_hours)
+        )
         self.controls["cloud_overlay"].setState_(NSOnState if config.imagery.cloud_overlay else NSOffState)
         self.controls["cloud_update_interval_hours"].setStringValue_(str(config.imagery.cloud_update_interval_hours))
         self.controls["texture_resolution"].selectItemWithTitle_(config.imagery.texture_resolution)
@@ -347,6 +413,10 @@ class SettingsWindowController:
                 background_color=str(self.controls["background_color"].stringValue()),
             ),
             imagery=ImageryConfig(
+                source=_SOURCE_BY_LABEL[str(self.controls["source"].titleOfSelectedItem())],
+                satellite_update_interval_hours=max(
+                    1, int(self.controls["satellite_update_interval_hours"].stringValue())
+                ),
                 cloud_overlay=self.controls["cloud_overlay"].state() == NSOnState,
                 cloud_update_interval_hours=int(self.controls["cloud_update_interval_hours"].stringValue()),
                 texture_resolution=str(self.controls["texture_resolution"].titleOfSelectedItem()),
@@ -427,7 +497,16 @@ class MenuBarApp:
         self._status_item = NSStatusBar.systemStatusBar().statusItemWithLength_(
             NSVariableStatusItemLength
         )
-        self._status_item.setTitle_("\U0001F30D")  # Globe emoji
+        icon = None
+        if hasattr(NSImage, "imageWithSystemSymbolName_accessibilityDescription_"):
+            icon = NSImage.imageWithSystemSymbolName_accessibilityDescription_(
+                "globe.europe.africa.fill", "Live Earth Wallpaper"
+            )
+        if icon is not None:
+            icon.setTemplate_(True)  # adapts to light/dark menu bar
+            self._status_item.button().setImage_(icon)
+        else:
+            self._status_item.setTitle_("\U0001F30D")  # Globe emoji (macOS < 11)
 
         menu = NSMenu.alloc().init()
 
@@ -453,6 +532,14 @@ class MenuBarApp:
         )
         prefs_item.setTarget_(self)
         menu.addItem_(prefs_item)
+
+        if _sm_app_service() is not None:
+            self._login_item = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(
+                "Launch at Login", "menuToggleLoginItem:", ""
+            )
+            self._login_item.setTarget_(self)
+            self._login_item.setState_(NSOnState if _login_item_enabled() else NSOffState)
+            menu.addItem_(self._login_item)
 
         menu.addItem_(NSMenuItem.separatorItem())
 
@@ -532,6 +619,10 @@ class MenuBarApp:
 
     def menuUpdateNow_(self, sender):
         self.render_now()
+
+    def menuToggleLoginItem_(self, sender):
+        _set_login_item(not _login_item_enabled())
+        sender.setState_(NSOnState if _login_item_enabled() else NSOffState)
 
     def menuOpenPreferences_(self, sender):
         if self._settings_controller is None:

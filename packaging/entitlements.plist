@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Hardened-runtime entitlements for Live Earth Wallpaper.
+
+  Kept deliberately minimal (every entry below is an exception to the hardened
+  runtime that notarization reviewers and security-conscious users look at):
+
+  allow-unsigned-executable-memory
+      The embedded Python runtime uses libffi closures (ctypes / PyObjC
+      callbacks), which need writable+executable memory pages.
+
+  automation.apple-events
+      Only used by the osascript fallback for setting the wallpaper when the
+      native NSWorkspace API fails. macOS still asks the user for consent.
+
+  No camera, microphone, location, contacts, or file-system entitlements are
+  requested. Network access needs no entitlement outside the App Sandbox.
+-->
+<plist version="1.0">
+<dict>
+    <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+    <true/>
+    <key>com.apple.security.automation.apple-events</key>
+    <true/>
+</dict>
+</plist>
